@@ -5,6 +5,7 @@ import {
   FlatList,
   Image,
   Linking,
+  ListRenderItemInfo,
   Modal,
   Pressable,
   SafeAreaView,
@@ -13,13 +14,35 @@ import {
   Text,
   View,
 } from 'react-native';
-import { useShareIntent } from 'expo-share-intent';
+import { ShareIntentFile, useShareIntent } from 'expo-share-intent';
 import * as IntentLauncher from 'expo-intent-launcher';
 import * as Sharing from 'expo-sharing';
 import { File } from 'expo-file-system';
 
+// Item recebido quando outro app compartilha um arquivo (foto, PDF, áudio, documento...)
+export interface ItemArquivo {
+  id: string;
+  tipo: 'arquivo';
+  nome: string;
+  mimeType: string;
+  tamanho: number | null;
+  caminho: string;
+}
+
+// Item recebido quando outro app compartilha um texto ou link
+export interface ItemTexto {
+  id: string;
+  tipo: 'texto';
+  texto: string;
+  link: string | null;
+}
+
+// União discriminada pelo campo "tipo": o TypeScript sabe exatamente quais campos existem
+// depois de um `if (item.tipo === 'texto')` ou `if (item.tipo === 'arquivo')`.
+export type ItemRecebido = ItemArquivo | ItemTexto;
+
 // Transforma o tamanho em bytes num texto legível (ex.: "2.4 MB")
-function formatarTamanho(bytes) {
+function formatarTamanho(bytes: number | null): string {
   if (!bytes) return '';
   if (bytes < 1024) return bytes + ' B';
   if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
@@ -28,7 +51,7 @@ function formatarTamanho(bytes) {
 
 // Abre o arquivo em outro app do celular (leitor de PDF, galeria, Excel...).
 // Cria uma Intent ACTION_VIEW e deixa o Android escolher o app certo.
-async function abrirArquivo(item) {
+async function abrirArquivo(item: ItemArquivo): Promise<void> {
   try {
     // Outros apps não podem ler "file://" do nosso app. Por isso convertemos
     // o caminho num "content://", um link seguro que o Android entrega ao outro app.
@@ -39,7 +62,7 @@ async function abrirArquivo(item) {
       type: item.mimeType,
       flags: 1, // FLAG_GRANT_READ_URI_PERMISSION: dá permissão de leitura ao outro app
     });
-  } catch (e) {
+  } catch {
     Alert.alert(
       'Não foi possível abrir',
       'Nenhum aplicativo do celular consegue abrir este tipo de arquivo.'
@@ -49,13 +72,13 @@ async function abrirArquivo(item) {
 
 // Manda o arquivo para outro app (WhatsApp, e-mail, Drive...).
 // Cria uma Intent ACTION_SEND, o mesmo caminho que o WhatsApp usou para mandar para nós.
-async function compartilharArquivo(item) {
+async function compartilharArquivo(item: ItemArquivo): Promise<void> {
   try {
     await Sharing.shareAsync(item.caminho, {
       mimeType: item.mimeType,
       dialogTitle: 'Enviar para...',
     });
-  } catch (e) {
+  } catch {
     Alert.alert('Erro', 'Não foi possível compartilhar este arquivo.');
   }
 }
@@ -66,21 +89,21 @@ export default function App() {
   const { hasShareIntent, shareIntent, resetShareIntent, error } = useShareIntent();
 
   // Lista com tudo que já foi recebido enquanto o app está aberto
-  const [itens, setItens] = useState([]);
+  const [itens, setItens] = useState<ItemRecebido[]>([]);
 
   // Imagem aberta em tela cheia (null = nenhuma)
-  const [imagemAberta, setImagemAberta] = useState(null);
+  const [imagemAberta, setImagemAberta] = useState<string | null>(null);
 
   useEffect(() => {
     if (!hasShareIntent) return;
 
-    const novos = [];
+    const novos: ItemRecebido[] = [];
 
     // Arquivos (fotos, PDFs, áudios, documentos...)
     if (shareIntent.files) {
-      shareIntent.files.forEach((arquivo) => {
+      shareIntent.files.forEach((arquivo: ShareIntentFile, indice: number) => {
         novos.push({
-          id: Date.now() + '-' + arquivo.path,
+          id: `${Date.now()}-${indice}-${arquivo.path}`,
           tipo: 'arquivo',
           nome: arquivo.fileName,
           mimeType: arquivo.mimeType,
@@ -105,18 +128,20 @@ export default function App() {
 
     // Limpa a intent para não adicionar o mesmo item duas vezes
     resetShareIntent();
-  }, [hasShareIntent]);
+  }, [hasShareIntent, shareIntent, resetShareIntent]);
 
-  function renderizarItem({ item }) {
+  function renderizarItem({ item }: ListRenderItemInfo<ItemRecebido>) {
     if (item.tipo === 'texto') {
+      const link = item.link;
+
       return (
         <View style={styles.card}>
           <Text style={styles.etiqueta}>TEXTO / LINK</Text>
           <Text style={styles.texto}>{item.texto}</Text>
 
           <View style={styles.acoes}>
-            {item.link && (
-              <Pressable style={styles.acao} onPress={() => Linking.openURL(item.link)}>
+            {link && (
+              <Pressable style={styles.acao} onPress={() => Linking.openURL(link)}>
                 <Text style={styles.acaoTexto}>Abrir link</Text>
               </Pressable>
             )}
@@ -131,7 +156,7 @@ export default function App() {
       );
     }
 
-    const ehImagem = item.mimeType && item.mimeType.startsWith('image/');
+    const ehImagem = Boolean(item.mimeType && item.mimeType.startsWith('image/'));
 
     return (
       <View style={styles.card}>
